@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal, Sequence
 
-from derive_py.data_types.channel_models import OrderbookPayloadDoc
+from derive_py.data_types.channel_models import (
+    OrderbookPayloadDoc,
+)
+from derive_py.data_types.channel_models import (
+    TickerSlimSnapshot as ChannelTickerSlimSnapshot,
+)
 from derive_py.data_types.generated_models import (
     Direction,
     Instrument,
@@ -18,6 +23,7 @@ from derive_py.data_types.generated_models import (
 )
 
 IntentAction = Literal["place", "cancel", "cancel_by_label"]
+AnyTickerSnapshot = TickerSlimSnapshot | ChannelTickerSlimSnapshot
 
 
 @dataclass(frozen=True)
@@ -25,7 +31,7 @@ class MarketSnapshot:
     """Point-in-time market and account view passed to a strategy on each update."""
 
     instrument: Instrument
-    ticker: TickerSlimSnapshot | None
+    ticker: AnyTickerSnapshot | None
     orderbook: OrderbookPayloadDoc | None
     position_amount: Decimal
     open_orders: tuple[Order, ...]

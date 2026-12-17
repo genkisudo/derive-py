@@ -46,10 +46,11 @@ class BotConfig:
     cancel_on_disconnect: bool = True
     cancel_all_on_exit: bool = True
     order_label_prefix: str = "optbot"
-    ticker_interval_ms: int = 1000
-    orderbook_group: int = 1
-    orderbook_depth: int = 10
+    ticker_interval_ms: Literal[100, 1000] = 1000
+    orderbook_group: Literal[1, 10, 100] = 1
+    orderbook_depth: Literal[1, 10, 20, 100] = 10
     tick_cooldown_sec: float = 1.0
+    account_sync_interval_sec: float = 5.0
     env_file: Path | None = None
     log_file: Path | None = None
     option_filter: OptionFilterConfig = field(default_factory=OptionFilterConfig)

@@ -85,7 +85,7 @@ class ZeroDTEStrangleStrategy(OptionStrategy):
         if details is UNSET or details is None:
             return None
         ot = details.option_type
-        return str(ot.value if hasattr(ot, "value") else ot).upper()
+        return str(getattr(ot, "value", ot)).upper()
 
     @staticmethod
     def _minutes_to_expiry(snapshot: MarketSnapshot) -> float | None:

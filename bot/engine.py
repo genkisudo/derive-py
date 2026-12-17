@@ -11,7 +11,7 @@ from decimal import Decimal
 
 from bot.config import BotConfig
 from bot.risk import RiskGuard, position_amount_for, position_avg_price_for
-from bot.strategy import MarketSnapshot, OptionStrategy, OrderIntent
+from bot.strategy import AnyTickerSnapshot, MarketSnapshot, OptionStrategy, OrderIntent
 from bot.universe import (
     ResolvedManager,
     filter_active_options,
@@ -22,7 +22,7 @@ from bot.universe import (
 from derive_py import WebSocketClient
 from derive_py.data_types import ConnectionState
 from derive_py.data_types.channel_models import OrderbookPayloadDoc, TickerSlimPayload
-from derive_py.data_types.generated_models import Instrument, Order, Position, TickerSlimSnapshot
+from derive_py.data_types.generated_models import Instrument, Order, Position
 from derive_py.exceptions import CredentialsRequired
 
 
@@ -49,7 +49,7 @@ class OptionsBotEngine:
 
         self._resolved_manager: ResolvedManager | None = None
         self._instruments: dict[str, Instrument] = {}
-        self._tickers: dict[str, TickerSlimSnapshot] = {}
+        self._tickers: dict[str, AnyTickerSnapshot] = {}
         self._orderbooks: dict[str, OrderbookPayloadDoc] = {}
         self._positions: list[Position] = []
         self._open_orders: list[Order] = []
@@ -437,10 +437,21 @@ class OptionsBotEngine:
 
             # 4. Event loop
             deadline = time.monotonic() + duration_sec if duration_sec is not None else None
+            last_account_sync = time.monotonic()
             while not self._stop_event.is_set():
-                if self._resync_event.is_set():
+                now_mono = time.monotonic()
+                periodic_sync_due = (
+                    self._has_subaccount
+                    and self.config.account_sync_interval_sec > 0
+                    and (now_mono - last_account_sync) >= self.config.account_sync_interval_sec
+                )
+                if self._resync_event.is_set() or periodic_sync_due:
                     self._resync_event.clear()
-                    await self._resync_account_state(client)
+                    try:
+                        await self._resync_account_state(client)
+                    except Exception as exc:
+                        self.log.warning("Account state resync failed: %s", exc)
+                    last_account_sync = time.monotonic()
 
                 timeout = 0.5
                 if deadline is not None:
