@@ -58,6 +58,8 @@ class OptionsBotEngine:
         self._consecutive_errors: dict[str, int] = {}
         self._saw_reconnect = False
         self._has_subaccount = False
+        self._session_start_value: Decimal | None = None
+        self._circuit_breaker_tripped: bool = False
 
         # Stats for observability & testing
         self.ticks_processed: int = 0
@@ -75,6 +77,15 @@ class OptionsBotEngine:
         elif state is ConnectionState.CONNECTED and self._saw_reconnect:
             self._saw_reconnect = False
             self.log.warning("Reconnected after drop: scheduling account & book resync")
+            self._resync_event.set()
+
+    def _on_private_orders(self, orders: list[Order]) -> None:
+        if orders:
+            self._resync_event.set()
+
+    def _on_private_trades(self, trades: list) -> None:
+        if trades:
+            self.log.info("Private fill received (%d trade(s)) -> scheduling immediate resync", len(trades))
             self._resync_event.set()
 
     def _enqueue_instrument(self, instrument_name: str) -> None:
@@ -102,6 +113,31 @@ class OptionsBotEngine:
         await sub.refresh()
         self._open_orders = await sub.orders.list_open()
         self._positions = await sub.positions.list()
+
+        try:
+            current_value = Decimal(str(sub.state.subaccount_value))
+        except Exception:
+            current_value = None
+
+        if current_value is not None:
+            if self._session_start_value is None:
+                self._session_start_value = current_value
+            session_pnl = current_value - self._session_start_value
+            max_loss = self.config.risk.max_session_loss_usd
+            if max_loss > Decimal("0") and session_pnl <= -max_loss and not self._circuit_breaker_tripped:
+                self._circuit_breaker_tripped = True
+                self.log.critical(
+                    "CIRCUIT BREAKER TRIPPED: session PnL $%.2f <= -$%.2f — "
+                    "blocking new risk-increasing orders and cancelling bot orders",
+                    session_pnl,
+                    max_loss,
+                )
+                if not self.config.dry_run:
+                    try:
+                        await sub.orders.cancel_by_label(label=self.config.order_label_prefix)
+                    except Exception as exc:
+                        self.log.error("Circuit breaker cancel_by_label failed: %s", exc)
+
         self.log.info(
             "Synced subaccount %s: %d open order(s), %d position(s), value=$%s, free_margin=$%s",
             sub.id,
@@ -160,6 +196,16 @@ class OptionsBotEngine:
             return
 
         if intent.action == "place":
+            if self._circuit_breaker_tripped and not intent.reduce_only:
+                self.intents_rejected += 1
+                self.log.warning(
+                    "Circuit breaker active: blocked non-reducing order %s %s %s",
+                    intent.direction,
+                    intent.amount,
+                    intent.instrument_name,
+                )
+                return
+
             inst = self._instruments.get(intent.instrument_name)
             if inst is None or intent.direction is None or intent.amount is None or intent.limit_price is None:
                 self.intents_rejected += 1
@@ -438,7 +484,19 @@ class OptionsBotEngine:
             )
             self.strategy.on_start(selected)
 
-            # 3. Subscribe to ticker_slim + orderbook for each option
+            # 3. Subscribe to ticker_slim + orderbook for each option (plus private fills/orders if authenticated)
+            if self._has_subaccount:
+                sub_id_str = str(client.active_subaccount.id)
+                await client.private_channels.orders_by_subaccount_id(
+                    subaccount_id=sub_id_str,
+                    callback=self._on_private_orders,
+                )
+                await client.private_channels.trades_by_subaccount_id(
+                    subaccount_id=sub_id_str,
+                    callback=self._on_private_trades,
+                )
+                self.log.info("Subscribed to private orders & trades channels for subaccount %s", sub_id_str)
+
             for inst_name in self._instruments:
                 await client.public_channels.ticker_slim_interval_by_instrument_name(
                     instrument_name=inst_name,

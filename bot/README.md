@@ -70,8 +70,9 @@ poetry run python -m bot run --underlying ETH --live --order-size 0.1 --max-posi
 On startup in live mode, the bot automatically:
 1. Validates your subaccount is not in fallback universe `0` and its `manager_id` supports `<UNDERLYING>-OPTION`.
 2. Enables `cancel_on_disconnect` (unless `--no-cancel-on-disconnect` is passed).
-3. Resyncs open orders and positions on any WebSocket reconnect.
-4. Cancels all bot-labeled orders on `SIGINT`/`SIGTERM` (unless `--no-cancel-on-exit` is passed).
+3. Subscribes to private `orders` and `trades` WebSocket channels for immediate fill resync, plus periodic account sync and WebSocket reconnect resync.
+4. Enforces the session loss circuit breaker (`--max-session-loss`, default `$500`), cancelling bot-labeled orders and blocking new risk-increasing orders on drawdown while keeping `reduce_only` exits enabled.
+5. Cancels all bot-labeled orders on `SIGINT`/`SIGTERM` (unless `--no-cancel-on-exit` is passed).
 
 ## Writing a Custom Options Strategy
 

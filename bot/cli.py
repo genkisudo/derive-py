@@ -195,6 +195,7 @@ def cmd_zero_dte(args: argparse.Namespace) -> int:
             max_notional_per_order_usd=Decimal(args.max_notional),
             max_fee=Decimal(args.max_fee),
             min_free_margin_usd=Decimal(args.min_free_margin),
+            max_session_loss_usd=Decimal(args.max_session_loss),
         ),
     )
 
@@ -369,6 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_0dte.add_argument("--max-notional", default="2500")
     p_0dte.add_argument("--max-fee", default="100")
     p_0dte.add_argument("--min-free-margin", default="100")
+    p_0dte.add_argument("--max-session-loss", default="500", help="Daily/session loss circuit breaker in USD")
     p_0dte.add_argument("--no-cancel-on-disconnect", action="store_true")
     p_0dte.add_argument("--no-cancel-on-exit", action="store_true")
     p_0dte.set_defaults(func=cmd_zero_dte)

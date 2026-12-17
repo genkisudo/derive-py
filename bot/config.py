@@ -20,6 +20,7 @@ class RiskConfig:
     max_notional_per_order_usd: Decimal = Decimal("2500")
     max_fee: Decimal = Decimal("100")
     min_free_margin_usd: Decimal = Decimal("100")
+    max_session_loss_usd: Decimal = Decimal("500")
 
 
 @dataclass(frozen=True)
