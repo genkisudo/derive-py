@@ -254,11 +254,52 @@ class OptionsBotEngine:
         )
         self.ticks_processed += 1
         intents = self.strategy.on_tick(snapshot)
+        self._write_jsonl_record(snapshot, intents)
         for intent in intents:
             try:
                 await self._execute_intent(client, intent)
             except Exception as exc:
                 self.log.exception("Failed to execute intent %s: %s", intent, exc)
+
+    def _write_jsonl_record(self, snapshot: MarketSnapshot, intents: list[OrderIntent]) -> None:
+        if self.config.log_file is None:
+            return
+        import json
+
+        from msgspec import UNSET
+
+        ticker = snapshot.ticker
+        pricing = getattr(ticker, "option_pricing", None) if ticker is not None else None
+        if pricing is UNSET:
+            pricing = None
+
+        record = {
+            "ts_ms": snapshot.timestamp_ms,
+            "instrument": snapshot.instrument.instrument_name,
+            "underlying": snapshot.instrument.base_currency,
+            "index_price": str(ticker.index_price) if ticker is not None else None,
+            "mark_price": str(ticker.mark_price) if ticker is not None else None,
+            "best_bid": str(ticker.best_bid_price) if ticker is not None else None,
+            "best_ask": str(ticker.best_ask_price) if ticker is not None else None,
+            "iv": str(pricing.iv) if pricing is not None else None,
+            "delta": str(pricing.delta) if pricing is not None else None,
+            "position": str(snapshot.position_amount),
+            "intents": [
+                {
+                    "action": i.action,
+                    "direction": str(i.direction) if i.direction is not None else None,
+                    "amount": str(i.amount) if i.amount is not None else None,
+                    "limit_price": str(i.limit_price) if i.limit_price is not None else None,
+                    "tif": str(i.time_in_force),
+                    "reduce_only": i.reduce_only,
+                    "reason": i.reason,
+                }
+                for i in intents
+            ],
+        }
+        self.config.log_file.parent.mkdir(parents=True, exist_ok=True)
+        with self.config.log_file.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
 
     async def run(self, *, duration_sec: float | None = None) -> None:
         """Start the bot, stream options data, execute strategy intents, and shut down cleanly."""

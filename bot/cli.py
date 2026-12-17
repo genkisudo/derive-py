@@ -14,6 +14,7 @@ from msgspec import UNSET
 
 from bot.config import BotConfig, OptionFilterConfig, RiskConfig
 from bot.engine import OptionsBotEngine
+from bot.regime import RegimeConfig
 from bot.strategy import PassiveOptionQuoterConfig, PassiveOptionQuoterStrategy
 from bot.universe import filter_active_options, list_option_managers, resolve_option_manager
 from bot.zero_dte import ZeroDTEStrangleConfig, ZeroDTEStrangleStrategy
@@ -164,6 +165,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_zero_dte(args: argparse.Namespace) -> int:
     dry_run = not args.live
     env_file = Path(args.env_file) if args.env_file else None
+    log_file = Path(args.log_file) if args.log_file else None
     underlyings = tuple(u.upper() for u in args.underlyings)
     label = args.label
 
@@ -177,6 +179,7 @@ def cmd_zero_dte(args: argparse.Namespace) -> int:
         cancel_all_on_exit=not args.no_cancel_on_exit,
         order_label_prefix=label,
         env_file=env_file,
+        log_file=log_file,
         option_filter=OptionFilterConfig(
             underlying=underlyings[0],
             option_type="ALL",
@@ -194,6 +197,17 @@ def cmd_zero_dte(args: argparse.Namespace) -> int:
         ),
     )
 
+    regime_cfg = RegimeConfig(
+        enabled=not args.no_regime_filter,
+        rv_window_sec=args.rv_window_sec,
+        sample_interval_sec=args.rv_sample_sec,
+        min_samples=args.rv_min_samples,
+        min_iv_rv_ratio=Decimal(args.min_iv_rv_ratio),
+        allow_entries_during_warmup=args.allow_warmup_entries,
+        trend_threshold_pct=Decimal(args.trend_threshold),
+        skew_delta_shift=Decimal(args.skew_shift),
+    )
+
     strategy = ZeroDTEStrangleStrategy(
         ZeroDTEStrangleConfig(
             order_size_by_underlying={
@@ -209,6 +223,7 @@ def cmd_zero_dte(args: argparse.Namespace) -> int:
             no_new_entries_minutes_before_expiry=args.entry_cutoff_min,
             flatten_minutes_before_expiry=args.flatten_min,
             label=label,
+            regime=regime_cfg,
         )
     )
     engine = OptionsBotEngine(bot_config, strategy)
@@ -291,6 +306,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_0dte.add_argument("--sl-multiple", default="2.0", help="Stop-loss multiple of entry price (default: 2.0)")
     p_0dte.add_argument("--entry-cutoff-min", type=float, default=60.0, help="Stop new entries N min before expiry")
     p_0dte.add_argument("--flatten-min", type=float, default=15.0, help="Auto-flatten N min before expiry")
+    # IV-vs-RV regime & asymmetric skew options
+    p_0dte.add_argument("--no-regime-filter", action="store_true", help="Disable IV-vs-RV regime gating")
+    p_0dte.add_argument("--min-iv-rv-ratio", default="1.20", help="Min IV/RV ratio to open shorts (default: 1.20)")
+    p_0dte.add_argument("--rv-window-sec", type=float, default=7200.0, help="Rolling RV window in seconds")
+    p_0dte.add_argument("--rv-sample-sec", type=float, default=15.0, help="Min seconds between RV price samples")
+    p_0dte.add_argument("--rv-min-samples", type=int, default=4, help="Min samples before RV warmup completes")
+    p_0dte.add_argument("--allow-warmup-entries", action="store_true", help="Allow entries before RV warmup")
+    p_0dte.add_argument("--trend-threshold", default="0.01", help="Return threshold for trend skew (default: 0.01)")
+    p_0dte.add_argument("--skew-shift", default="0.03", help="Delta shift applied on trend skew (default: 0.03)")
+    p_0dte.add_argument("--log-file", default=None, help="Optional JSONL path to record ticks & intents")
     p_0dte.add_argument("--live", action="store_true", help="Send LIVE orders (default is dry-run)")
     p_0dte.add_argument("--duration", type=float, default=None, help="Optional max runtime in seconds")
     p_0dte.add_argument("--env-file", default=None, help="Path to .env file")

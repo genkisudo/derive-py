@@ -2,6 +2,7 @@
 
 from bot.config import BotConfig, OptionFilterConfig, RiskConfig
 from bot.engine import OptionsBotEngine
+from bot.regime import RegimeConfig, RegimeDecision, VolatilityRegimeTracker
 from bot.risk import RiskDecision, RiskGuard
 from bot.strategy import (
     MarketSnapshot,
@@ -32,11 +33,14 @@ __all__ = [
     "OrderIntent",
     "PassiveOptionQuoterConfig",
     "PassiveOptionQuoterStrategy",
+    "RegimeConfig",
+    "RegimeDecision",
     "ResolvedManager",
     "RiskConfig",
     "RiskDecision",
     "RiskGuard",
     "RiskUniverseError",
+    "VolatilityRegimeTracker",
     "ZeroDTEStrangleConfig",
     "ZeroDTEStrangleStrategy",
     "filter_active_options",

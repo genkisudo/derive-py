@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from types import SimpleNamespace
 
+from bot.regime import RegimeConfig
 from bot.strategy import MarketSnapshot
 from bot.universe import resolve_option_manager_for_underlyings, select_nearest_expiry_otm_options
 from bot.zero_dte import ZeroDTEStrangleConfig, ZeroDTEStrangleStrategy
@@ -47,7 +48,7 @@ def _make_ticker(mark: str, delta: str, *, bid: str = "0", ask: str = "0"):
 def test_zero_dte_entries_for_btc_and_eth_in_delta_band():
     now = 1_700_000_000
     expiry = now + 3 * 3600  # 180 min left (> 60m cutoff)
-    strat = ZeroDTEStrangleStrategy(ZeroDTEStrangleConfig())
+    strat = ZeroDTEStrangleStrategy(ZeroDTEStrangleConfig(regime=RegimeConfig(enabled=False)))
 
     eth_call = _make_opt("ETH-20261218-3200-C", underlying="ETH", option_type="C", expiry=expiry, minimum_amount="0.1")
     eth_call_2 = _make_opt(

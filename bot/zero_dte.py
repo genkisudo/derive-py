@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from msgspec import UNSET
 
+from bot.regime import RegimeConfig, RegimeDecision, VolatilityRegimeTracker
 from bot.strategy import MarketSnapshot, OptionStrategy, OrderIntent
 from derive_py.data_types.generated_models import (
     Direction,
@@ -47,6 +48,9 @@ class ZeroDTEStrangleConfig:
     exit_slippage_bps: Decimal = Decimal("300")  # Aggressive IOC buy cap (+3% above ask/mark)
     label: str = "optbot-0dte"
 
+    # IV-vs-RV volatility regime filter & trend-based asymmetric delta skew
+    regime: RegimeConfig = field(default_factory=RegimeConfig)
+
     def order_size_for(self, underlying: str) -> Decimal:
         return self.order_size_by_underlying.get(underlying.upper(), self.default_order_size)
 
@@ -54,8 +58,10 @@ class ZeroDTEStrangleConfig:
 class ZeroDTEStrangleStrategy(OptionStrategy):
     """Short 0DTE delta-targeted strangle for BTC and ETH options.
 
+    - Regime filter: Tracks rolling realized vol (RV) from `index_price` ticks, gates new entries
+      on `IV / RV >= min_iv_rv_ratio`, and skews call vs. put delta bands based on underlying trend.
     - Entries: Passive `post_only` limit SELL on one OTM call and one OTM put per underlying
-      with `|delta|` in `[target_delta_min, target_delta_max]` (default 0.10-0.20).
+      within the active (optionally trend-skewed) delta band.
     - Take-profit: Passive `post_only` `reduce_only` BUY when mark price decays by
       `take_profit_decay_pct` (default 50%).
     - Stop-loss: Aggressive `ioc` `reduce_only` BUY when mark price reaches
@@ -68,6 +74,8 @@ class ZeroDTEStrangleStrategy(OptionStrategy):
 
     def __init__(self, config: ZeroDTEStrangleConfig | None = None):
         self.config = config or ZeroDTEStrangleConfig()
+        self.regime_tracker = VolatilityRegimeTracker(self.config.regime)
+        self.last_regime_by_underlying: dict[str, RegimeDecision] = {}
         # Tracks active (underlying, side) -> instrument_name so we only hold/quote 1 strike per side
         self._active_leg: dict[tuple[str, str], str] = {}
 
@@ -96,6 +104,33 @@ class ZeroDTEStrangleStrategy(OptionStrategy):
             return None
         try:
             return abs(Decimal(str(pricing.delta)))
+        except Exception:
+            return None
+
+    @staticmethod
+    def _implied_vol(snapshot: MarketSnapshot) -> Decimal | None:
+        if snapshot.ticker is None:
+            return None
+        pricing = snapshot.ticker.option_pricing
+        if pricing is UNSET or pricing is None:
+            return None
+        iv_raw = getattr(pricing, "iv", None)
+        if iv_raw is UNSET or iv_raw is None:
+            return None
+        try:
+            return Decimal(str(iv_raw))
+        except Exception:
+            return None
+
+    @staticmethod
+    def _index_price(snapshot: MarketSnapshot) -> Decimal | None:
+        if snapshot.ticker is None:
+            return None
+        idx_raw = getattr(snapshot.ticker, "index_price", None)
+        if idx_raw is UNSET or idx_raw is None:
+            return None
+        try:
+            return Decimal(str(idx_raw))
         except Exception:
             return None
 
@@ -155,6 +190,12 @@ class ZeroDTEStrangleStrategy(OptionStrategy):
         inst = snapshot.instrument
         inst_name = inst.instrument_name
         underlying = inst.base_currency.upper()
+
+        # Always feed underlying index_price into the rolling RV & trend tracker
+        idx_price = self._index_price(snapshot)
+        if idx_price is not None:
+            self.regime_tracker.record_price(underlying, snapshot.timestamp_ms / 1000.0, idx_price)
+
         side = self._option_side(snapshot)
         mins_left = self._minutes_to_expiry(snapshot)
         if side not in ("C", "P") or mins_left is None or mins_left <= 0:
@@ -165,6 +206,7 @@ class ZeroDTEStrangleStrategy(OptionStrategy):
             return []
 
         abs_delta = self._abs_delta(snapshot)
+        implied_vol = self._implied_vol(snapshot)
         leg_key = (underlying, side)
 
         my_orders = [
@@ -259,7 +301,6 @@ class ZeroDTEStrangleStrategy(OptionStrategy):
             return self._cancel_orders(stray_sells, inst_name, "cancel stray entry order while short")
 
         # --- 2. Flat on this instrument: manage entries ---
-        # Release leg slot if this instrument was previously tracked and is now flat with no resting orders
         if self._active_leg.get(leg_key) == inst_name and not my_orders:
             del self._active_leg[leg_key]
 
@@ -273,11 +314,25 @@ class ZeroDTEStrangleStrategy(OptionStrategy):
                 f"no new entries ({mins_left:.1f}m <= {self.config.no_new_entries_minutes_before_expiry:.0f}m cutoff)",
             )
 
-        # 2b. Check if this strike is in target delta band & above min price
-        in_delta_band = (
-            abs_delta is not None
-            and self.config.target_delta_min <= abs_delta <= self.config.target_delta_max
+        # 2b. IV-vs-RV volatility regime gate & asymmetric delta skew
+        regime = self.regime_tracker.evaluate(
+            underlying=underlying,
+            implied_vol=implied_vol,
+            base_delta_min=self.config.target_delta_min,
+            base_delta_max=self.config.target_delta_max,
         )
+        self.last_regime_by_underlying[underlying] = regime
+        if not regime.allow_new_entries:
+            if my_orders:
+                if self._active_leg.get(leg_key) == inst_name:
+                    del self._active_leg[leg_key]
+                return self._cancel_orders(my_orders, inst_name, f"regime block: {regime.reason}")
+            return []
+
+        d_min, d_max = regime.call_delta_range if side == "C" else regime.put_delta_range
+
+        # 2c. Check if this strike is in active (skewed) delta band & above min price
+        in_delta_band = abs_delta is not None and d_min <= abs_delta <= d_max
         if not in_delta_band or mark_price < self.config.min_option_price:
             if my_orders:
                 if self._active_leg.get(leg_key) == inst_name:
@@ -285,16 +340,16 @@ class ZeroDTEStrangleStrategy(OptionStrategy):
                 return self._cancel_orders(
                     my_orders,
                     inst_name,
-                    f"strike outside target delta/price (|delta|={abs_delta}, mark=${mark_price})",
+                    f"strike outside target delta [{d_min},{d_max}]/price (|delta|={abs_delta}, mark=${mark_price})",
                 )
             return []
 
-        # 2c. Only hold/quote one leg per (underlying, side)
+        # 2d. Only hold/quote one leg per (underlying, side)
         existing_leg = self._active_leg.get(leg_key)
         if existing_leg is not None and existing_leg != inst_name:
             return []
 
-        # 2d. Place or maintain passive post-only SELL entry
+        # 2e. Place or maintain passive post-only SELL entry
         self._active_leg[leg_key] = inst_name
         min_size = Decimal(str(inst.minimum_amount))
         size = max(self.config.order_size_for(underlying), min_size)
@@ -318,7 +373,10 @@ class ZeroDTEStrangleStrategy(OptionStrategy):
                 time_in_force=TimeInForce.post_only,
                 reduce_only=False,
                 label=self.config.label,
-                reason=f"0DTE short {underlying} {side} |delta|={abs_delta:.3f} mark=${mark_price}",
+                reason=(
+                    f"0DTE short {underlying} {side} |delta|={abs_delta:.3f} "
+                    f"[{d_min}-{d_max}] mark=${mark_price} ({regime.reason})"
+                ),
             )
         )
         return intents

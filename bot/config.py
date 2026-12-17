@@ -51,6 +51,7 @@ class BotConfig:
     orderbook_depth: int = 10
     tick_cooldown_sec: float = 1.0
     env_file: Path | None = None
+    log_file: Path | None = None
     option_filter: OptionFilterConfig = field(default_factory=OptionFilterConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
 
