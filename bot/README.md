@@ -12,8 +12,9 @@ A modular, async Python options trading bot framework built on `derive-py` with 
 | `bot/strategy.py` | Pluggable `OptionStrategy` ABC, `MarketSnapshot`, `OrderIntent`, and built-in `PassiveOptionQuoterStrategy` |
 | `bot/regime.py` | `VolatilityRegimeTracker` — Rolling realized vol (`RV`) from `index_price`, `IV/RV` Volatility Risk Premium gate, and trend-based asymmetric delta skew |
 | `bot/zero_dte.py` | `ZeroDTEStrangleStrategy` — Short 0DTE delta-targeted strangle for BTC & ETH (IV/RV regime gate, asymmetric skew, 50% TP, 2x SL, 60m entry cutoff, 15m auto-flatten) |
-| `bot/engine.py` | `OptionsBotEngine` — WebSocket streaming (`ticker_slim` + `orderbook`), non-blocking event queue, reconnect resync, cancel-on-disconnect, JSONL tick logger, and graceful shutdown |
-| `bot/cli.py` | CLI commands: `universes`, `scan`, `run`, and `0dte` |
+| `bot/backtest.py` | `BacktestEngine` — Event-driven JSONL replay backtester simulating passive maker fills, IOC taker fills, Derive fee caps, PnL, win rate, and max drawdown |
+| `bot/engine.py` | `OptionsBotEngine` — WebSocket streaming (`ticker_slim` + `orderbook`), non-blocking event queue, reconnect resync, periodic live account sync, RPC error backoff, cancel-on-disconnect, JSONL tick logger, and graceful shutdown |
+| `bot/cli.py` | CLI commands: `universes`, `scan`, `run`, `0dte`, and `backtest` |
 
 ## Quickstart
 
@@ -34,6 +35,12 @@ poetry run python -m bot scan --chain SEPOLIA --underlying ETH --min-dte 0 --max
 
 ```bash
 poetry run python -m bot 0dte --underlyings BTC ETH --log-file logs/0dte_ticks.jsonl --duration 60
+```
+
+### 4. Replay Recorded Ticks with the Backtester
+
+```bash
+poetry run python -m bot backtest --log-file logs/0dte_ticks.jsonl
 ```
 
 In `0dte` mode, the bot:

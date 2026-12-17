@@ -12,6 +12,7 @@ from pathlib import Path
 
 from msgspec import UNSET
 
+from bot.backtest import BacktestConfig, BacktestEngine, load_jsonl_ticks
 from bot.config import BotConfig, OptionFilterConfig, RiskConfig
 from bot.engine import OptionsBotEngine
 from bot.regime import RegimeConfig
@@ -231,6 +232,48 @@ def cmd_zero_dte(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_backtest(args: argparse.Namespace) -> int:
+    ticks = load_jsonl_ticks(Path(args.log_file))
+    regime_cfg = RegimeConfig(
+        enabled=not args.no_regime_filter,
+        min_iv_rv_ratio=Decimal(args.min_iv_rv_ratio),
+        sample_interval_sec=args.rv_sample_sec,
+        min_samples=args.rv_min_samples,
+    )
+    strategy = ZeroDTEStrangleStrategy(
+        ZeroDTEStrangleConfig(
+            order_size_by_underlying={
+                "BTC": Decimal(args.btc_size),
+                "ETH": Decimal(args.eth_size),
+            },
+            target_delta_min=Decimal(args.delta_min),
+            target_delta_max=Decimal(args.delta_max),
+            take_profit_decay_pct=Decimal(args.tp_decay),
+            stop_loss_multiple=Decimal(args.sl_multiple),
+            regime=regime_cfg,
+        )
+    )
+    engine = BacktestEngine(
+        strategy,
+        BacktestConfig(initial_equity_usd=Decimal(args.initial_equity)),
+    )
+    result = engine.run(ticks)
+    win_str = f"{result.win_rate:.1%}" if result.win_rate is not None else "n/a"
+    print(
+        f"\nBacktest Summary ({args.log_file}):\n"
+        f"  Ticks replayed:   {result.ticks_replayed}\n"
+        f"  Total fills:      {len(result.fills)} (closing trades: {len(result.closing_trades)}, win rate: {win_str})\n"
+        f"  Initial equity:   ${result.initial_equity_usd}\n"
+        f"  Final equity:     ${result.final_equity_usd} (total PnL: ${result.total_pnl_usd:+.2f})\n"
+        f"  Realized PnL:     ${result.realized_pnl_usd:+.2f}\n"
+        f"  Unrealized PnL:   ${result.unrealized_pnl_usd:+.2f}\n"
+        f"  Total fees:       ${result.total_fees_usd}\n"
+        f"  Max drawdown:     ${result.max_drawdown_usd} ({result.max_drawdown_pct:.2%})\n"
+        f"  Open positions:   {result.open_positions}"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m bot",
@@ -329,6 +372,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_0dte.add_argument("--no-cancel-on-disconnect", action="store_true")
     p_0dte.add_argument("--no-cancel-on-exit", action="store_true")
     p_0dte.set_defaults(func=cmd_zero_dte)
+
+    # backtest (replay recorded JSONL ticks)
+    p_bt = sub.add_parser("backtest", help="Replay recorded Derive JSONL ticks through ZeroDTEStrangleStrategy")
+    p_bt.add_argument("--log-file", required=True, help="Path to JSONL file recorded with `bot 0dte --log-file`")
+    p_bt.add_argument("--initial-equity", default="10000", help="Starting equity in USD (default: 10000)")
+    p_bt.add_argument("--btc-size", default="0.01")
+    p_bt.add_argument("--eth-size", default="0.1")
+    p_bt.add_argument("--delta-min", default="0.10")
+    p_bt.add_argument("--delta-max", default="0.20")
+    p_bt.add_argument("--tp-decay", default="0.50")
+    p_bt.add_argument("--sl-multiple", default="2.0")
+    p_bt.add_argument("--no-regime-filter", action="store_true")
+    p_bt.add_argument("--min-iv-rv-ratio", default="1.20")
+    p_bt.add_argument("--rv-sample-sec", type=float, default=15.0)
+    p_bt.add_argument("--rv-min-samples", type=int, default=4)
+    p_bt.set_defaults(func=cmd_backtest)
 
     return parser
 
