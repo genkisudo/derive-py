@@ -39,6 +39,7 @@ class BotConfig:
     """Top-level runtime configuration for the Derive options trading bot."""
 
     underlying: str = "ETH"
+    underlyings: tuple[str, ...] = ()
     collateral: str = "USDC"
     margin_type: str | None = None  # e.g. "SM" or "PM2" (None = any matching manager)
     dry_run: bool = True
@@ -54,6 +55,18 @@ class BotConfig:
     risk: RiskConfig = field(default_factory=RiskConfig)
 
     @property
+    def active_underlyings(self) -> tuple[str, ...]:
+        """Normalized tuple of underlyings to trade (e.g. ('BTC', 'ETH'))."""
+        if self.underlyings:
+            return tuple(u.upper() for u in self.underlyings)
+        return (self.underlying.upper(),)
+
+    @property
     def option_family(self) -> str:
-        """Option family name as listed in RiskUniverseManager.instruments (e.g. 'ETH-OPTION')."""
-        return f"{self.underlying.upper()}-OPTION"
+        """Primary option family name as listed in RiskUniverseManager.instruments (e.g. 'ETH-OPTION')."""
+        return f"{self.active_underlyings[0]}-OPTION"
+
+    @property
+    def option_families(self) -> tuple[str, ...]:
+        """All option family names required by this bot configuration."""
+        return tuple(f"{u}-OPTION" for u in self.active_underlyings)

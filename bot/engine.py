@@ -10,13 +10,14 @@ import time
 from decimal import Decimal
 
 from bot.config import BotConfig
-from bot.risk import RiskGuard, position_amount_for
+from bot.risk import RiskGuard, position_amount_for, position_avg_price_for
 from bot.strategy import MarketSnapshot, OptionStrategy, OrderIntent
 from bot.universe import (
     ResolvedManager,
     filter_active_options,
-    resolve_option_manager,
-    validate_subaccount_for_options,
+    resolve_option_manager_for_underlyings,
+    select_nearest_expiry_otm_options,
+    validate_subaccount_for_underlyings,
 )
 from derive_py import WebSocketClient
 from derive_py.data_types import ConnectionState
@@ -249,6 +250,7 @@ class OptionsBotEngine:
             position_amount=position_amount_for(self._positions, instrument_name),
             open_orders=tuple(self._open_orders),
             timestamp_ms=int(time.time() * 1000),
+            position_avg_price=position_avg_price_for(self._positions, instrument_name),
         )
         self.ticks_processed += 1
         intents = self.strategy.on_tick(snapshot)
@@ -270,19 +272,21 @@ class OptionsBotEngine:
 
         await client.connect(on_state_change=self._on_state_change)
         try:
-            # 1. Resolve Risk Universe & Manager for options
+            # 1. Resolve Risk Universe & Manager for all configured underlyings
+            underlyings = self.config.active_underlyings
             universes = await client.markets.get_risk_universes()
             try:
                 sub = client.active_subaccount
                 self._has_subaccount = True
-                self._resolved_manager = validate_subaccount_for_options(
+                self._resolved_manager = validate_subaccount_for_underlyings(
                     sub.state,
                     universes,
-                    underlying=self.config.underlying,
+                    underlyings=underlyings,
                 )
                 self.log.info(
-                    "Validated subaccount %s -> universe=%s (id=%d), manager_id=%d (%s)",
+                    "Validated subaccount %s for %s -> universe=%s (id=%d), manager_id=%d (%s)",
                     sub.id,
+                    ", ".join(underlyings),
                     self._resolved_manager.universe_name,
                     self._resolved_manager.risk_universe_id,
                     self._resolved_manager.manager_id,
@@ -295,14 +299,15 @@ class OptionsBotEngine:
                         "Configure DERIVE_WALLET, DERIVE_SESSION_KEY/DERIVE_KEYSTORE, and DERIVE_SUBACCOUNT_ID."
                     ) from exc
                 self._has_subaccount = False
-                self._resolved_manager = resolve_option_manager(
+                self._resolved_manager = resolve_option_manager_for_underlyings(
                     universes,
-                    underlying=self.config.underlying,
+                    underlyings=underlyings,
                     collateral=self.config.collateral,
                     margin_type=self.config.margin_type,
                 )
                 self.log.info(
-                    "Dry-run (public data mode): resolved universe=%s (id=%d), manager_id=%d (%s)",
+                    "Dry-run (public data mode) for %s: resolved universe=%s (id=%d), manager_id=%d (%s)",
+                    ", ".join(underlyings),
                     self._resolved_manager.universe_name,
                     self._resolved_manager.risk_universe_id,
                     self._resolved_manager.manager_id,
@@ -315,8 +320,9 @@ class OptionsBotEngine:
 
             await self._resync_account_state(client)
 
-            # 2. Select active options in the resolved risk universe
+            # 2. Select active options in the resolved risk universe across all underlyings
             all_options = list(client.markets.option_instruments_cache.values())
+            selected: list[Instrument] = []
             if self.config.option_filter.instruments:
                 wanted = set(self.config.option_filter.instruments)
                 selected = [
@@ -326,19 +332,42 @@ class OptionsBotEngine:
                     and i.risk_universe_id == self._resolved_manager.risk_universe_id
                 ]
             else:
-                selected = filter_active_options(
-                    all_options,
-                    underlying=self.config.underlying,
-                    risk_universe_id=self._resolved_manager.risk_universe_id,
-                    option_type=self.config.option_filter.option_type,
-                    min_dte_days=self.config.option_filter.min_dte_days,
-                    max_dte_days=self.config.option_filter.max_dte_days,
-                    limit=self.config.option_filter.max_instruments,
-                )
+                spot_by_ccy: dict[str, Decimal] = {}
+                if self.config.option_filter.max_dte_days <= 1.5:
+                    currencies = await client.markets.get_all_currencies()
+                    spot_by_ccy = {
+                        c.currency.upper(): Decimal(str(c.spot_price))
+                        for c in currencies
+                        if c.spot_price is not None
+                    }
+
+                for u in underlyings:
+                    if u in spot_by_ccy and self.config.option_filter.max_dte_days <= 1.5:
+                        per_side = max(1, self.config.option_filter.max_instruments // 2)
+                        u_opts = select_nearest_expiry_otm_options(
+                            all_options,
+                            underlying=u,
+                            spot_price=spot_by_ccy[u],
+                            risk_universe_id=self._resolved_manager.risk_universe_id,
+                            min_dte_days=self.config.option_filter.min_dte_days,
+                            max_dte_days=self.config.option_filter.max_dte_days,
+                            strikes_per_side=per_side,
+                        )
+                    else:
+                        u_opts = filter_active_options(
+                            all_options,
+                            underlying=u,
+                            risk_universe_id=self._resolved_manager.risk_universe_id,
+                            option_type=self.config.option_filter.option_type,
+                            min_dte_days=self.config.option_filter.min_dte_days,
+                            max_dte_days=self.config.option_filter.max_dte_days,
+                            limit=self.config.option_filter.max_instruments,
+                        )
+                    selected.extend(u_opts)
 
             if not selected:
                 raise RuntimeError(
-                    f"No active {self.config.underlying} options matched filter in "
+                    f"No active {', '.join(underlyings)} options matched filter in "
                     f"risk_universe_id={self._resolved_manager.risk_universe_id}."
                 )
 

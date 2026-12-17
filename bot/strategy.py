@@ -30,6 +30,7 @@ class MarketSnapshot:
     position_amount: Decimal
     open_orders: tuple[Order, ...]
     timestamp_ms: int
+    position_avg_price: Decimal | None = None
 
 
 @dataclass(frozen=True)

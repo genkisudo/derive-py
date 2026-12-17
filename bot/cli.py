@@ -16,6 +16,7 @@ from bot.config import BotConfig, OptionFilterConfig, RiskConfig
 from bot.engine import OptionsBotEngine
 from bot.strategy import PassiveOptionQuoterConfig, PassiveOptionQuoterStrategy
 from bot.universe import filter_active_options, list_option_managers, resolve_option_manager
+from bot.zero_dte import ZeroDTEStrangleConfig, ZeroDTEStrangleStrategy
 from derive_py import HTTPClient
 from derive_py.data_types import Chain, ClientConfig
 from derive_py.data_types.generated_models import AssetType
@@ -160,6 +161,61 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_zero_dte(args: argparse.Namespace) -> int:
+    dry_run = not args.live
+    env_file = Path(args.env_file) if args.env_file else None
+    underlyings = tuple(u.upper() for u in args.underlyings)
+    label = args.label
+
+    bot_config = BotConfig(
+        underlying=underlyings[0],
+        underlyings=underlyings,
+        collateral=args.collateral.upper(),
+        margin_type=args.margin_type,
+        dry_run=dry_run,
+        cancel_on_disconnect=not args.no_cancel_on_disconnect,
+        cancel_all_on_exit=not args.no_cancel_on_exit,
+        order_label_prefix=label,
+        env_file=env_file,
+        option_filter=OptionFilterConfig(
+            underlying=underlyings[0],
+            option_type="ALL",
+            min_dte_days=0.0,
+            max_dte_days=args.max_dte,
+            max_instruments=args.strikes_per_side * 2,
+        ),
+        risk=RiskConfig(
+            max_order_size=Decimal(args.max_order_size),
+            max_position_per_instrument=Decimal(args.max_position),
+            max_total_open_orders=args.max_open_orders,
+            max_notional_per_order_usd=Decimal(args.max_notional),
+            max_fee=Decimal(args.max_fee),
+            min_free_margin_usd=Decimal(args.min_free_margin),
+        ),
+    )
+
+    strategy = ZeroDTEStrangleStrategy(
+        ZeroDTEStrangleConfig(
+            order_size_by_underlying={
+                "BTC": Decimal(args.btc_size),
+                "ETH": Decimal(args.eth_size),
+            },
+            target_delta_min=Decimal(args.delta_min),
+            target_delta_max=Decimal(args.delta_max),
+            max_delta_stop=Decimal(args.delta_stop),
+            min_option_price=Decimal(args.min_price),
+            take_profit_decay_pct=Decimal(args.tp_decay),
+            stop_loss_multiple=Decimal(args.sl_multiple),
+            no_new_entries_minutes_before_expiry=args.entry_cutoff_min,
+            flatten_minutes_before_expiry=args.flatten_min,
+            label=label,
+        )
+    )
+    engine = OptionsBotEngine(bot_config, strategy)
+    asyncio.run(engine.run(duration_sec=args.duration))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m bot",
@@ -188,8 +244,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--limit", type=int, default=10)
     p_scan.set_defaults(func=cmd_scan)
 
-    # run
-    p_run = sub.add_parser("run", help="Run the options trading bot (defaults to safe --dry-run)")
+    # run (generic passive quoter)
+    p_run = sub.add_parser("run", help="Run the passive options quoter (defaults to safe --dry-run)")
     p_run.add_argument("--underlying", default="ETH")
     p_run.add_argument("--collateral", default="USDC")
     p_run.add_argument("--margin-type", default=None)
@@ -214,6 +270,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--no-cancel-on-disconnect", action="store_true")
     p_run.add_argument("--no-cancel-on-exit", action="store_true")
     p_run.set_defaults(func=cmd_run)
+
+    # 0dte (BTC + ETH short 0DTE delta-targeted strangle)
+    p_0dte = sub.add_parser(
+        "0dte",
+        help="Run the Short 0DTE Delta-Targeted Strangle strategy for BTC and ETH (defaults to safe --dry-run)",
+    )
+    p_0dte.add_argument("--underlyings", nargs="+", default=["BTC", "ETH"], help="Underlyings (default: BTC ETH)")
+    p_0dte.add_argument("--collateral", default="USDC")
+    p_0dte.add_argument("--margin-type", default=None)
+    p_0dte.add_argument("--max-dte", type=float, default=1.0, help="Max DTE in days for nearest expiry (default: 1.0)")
+    p_0dte.add_argument("--strikes-per-side", type=int, default=6, help="OTM strikes per side around spot")
+    p_0dte.add_argument("--btc-size", default="0.01", help="BTC option contract size")
+    p_0dte.add_argument("--eth-size", default="0.1", help="ETH option contract size")
+    p_0dte.add_argument("--delta-min", default="0.10", help="Minimum |delta| to sell (default: 0.10)")
+    p_0dte.add_argument("--delta-max", default="0.20", help="Maximum |delta| to sell (default: 0.20)")
+    p_0dte.add_argument("--delta-stop", default="0.45", help="Emergency |delta| stop-loss (default: 0.45)")
+    p_0dte.add_argument("--min-price", default="1.0", help="Minimum option mark price in USD (default: 1.0)")
+    p_0dte.add_argument("--tp-decay", default="0.50", help="Take-profit decay fraction (default: 0.50 = 50%%)")
+    p_0dte.add_argument("--sl-multiple", default="2.0", help="Stop-loss multiple of entry price (default: 2.0)")
+    p_0dte.add_argument("--entry-cutoff-min", type=float, default=60.0, help="Stop new entries N min before expiry")
+    p_0dte.add_argument("--flatten-min", type=float, default=15.0, help="Auto-flatten N min before expiry")
+    p_0dte.add_argument("--live", action="store_true", help="Send LIVE orders (default is dry-run)")
+    p_0dte.add_argument("--duration", type=float, default=None, help="Optional max runtime in seconds")
+    p_0dte.add_argument("--env-file", default=None, help="Path to .env file")
+    p_0dte.add_argument("--label", default="optbot-0dte")
+    p_0dte.add_argument("--max-order-size", default="1")
+    p_0dte.add_argument("--max-position", default="2")
+    p_0dte.add_argument("--max-open-orders", type=int, default=12)
+    p_0dte.add_argument("--max-notional", default="2500")
+    p_0dte.add_argument("--max-fee", default="10")
+    p_0dte.add_argument("--min-free-margin", default="100")
+    p_0dte.add_argument("--no-cancel-on-disconnect", action="store_true")
+    p_0dte.add_argument("--no-cancel-on-exit", action="store_true")
+    p_0dte.set_defaults(func=cmd_zero_dte)
 
     return parser
 

@@ -16,8 +16,12 @@ from bot.universe import (
     filter_active_options,
     list_option_managers,
     resolve_option_manager,
+    resolve_option_manager_for_underlyings,
+    select_nearest_expiry_otm_options,
     validate_subaccount_for_options,
+    validate_subaccount_for_underlyings,
 )
+from bot.zero_dte import ZeroDTEStrangleConfig, ZeroDTEStrangleStrategy
 
 __all__ = [
     "BotConfig",
@@ -33,8 +37,13 @@ __all__ = [
     "RiskDecision",
     "RiskGuard",
     "RiskUniverseError",
+    "ZeroDTEStrangleConfig",
+    "ZeroDTEStrangleStrategy",
     "filter_active_options",
     "list_option_managers",
     "resolve_option_manager",
+    "resolve_option_manager_for_underlyings",
+    "select_nearest_expiry_otm_options",
     "validate_subaccount_for_options",
+    "validate_subaccount_for_underlyings",
 ]

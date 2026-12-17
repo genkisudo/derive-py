@@ -10,8 +10,9 @@ A modular, async Python options trading bot framework built on `derive-py` with 
 | `bot/universe.py` | Risk Universe & Manager resolution (`resolve_option_manager`, `validate_subaccount_for_options`, `filter_active_options`) following [Managers and Risk Universes](https://docs.derive.xyz/trading/managers-and-risk-universes) |
 | `bot/risk.py` | Deterministic `RiskGuard` (size/notional/position/open-order/margin caps + Decimal quantization to `amount_step` and `tick_size`) |
 | `bot/strategy.py` | Pluggable `OptionStrategy` ABC, `MarketSnapshot`, `OrderIntent`, and built-in `PassiveOptionQuoterStrategy` |
+| `bot/zero_dte.py` | `ZeroDTEStrangleStrategy` — Short 0DTE delta-targeted strangle for BTC & ETH (0.10–0.20 delta, 50% TP, 2x SL, 60m entry cutoff, 15m auto-flatten) |
 | `bot/engine.py` | `OptionsBotEngine` — WebSocket streaming (`ticker_slim` + `orderbook`), non-blocking event queue, reconnect resync, cancel-on-disconnect, and graceful shutdown |
-| `bot/cli.py` | CLI commands: `universes`, `scan`, and `run` |
+| `bot/cli.py` | CLI commands: `universes`, `scan`, `run`, and `0dte` |
 
 ## Quickstart
 
@@ -25,14 +26,25 @@ poetry run python -m bot universes --chain SEPOLIA --underlying ETH --collateral
 ### 2. Scan Live Option Contracts (Mark Price, IV, Greeks)
 
 ```bash
-poetry run python -m bot scan --chain SEPOLIA --underlying ETH --min-dte 1 --max-dte 30 --limit 10
+poetry run python -m bot scan --chain SEPOLIA --underlying ETH --min-dte 0 --max-dte 1 --limit 10
 ```
 
-### 3. Run the Bot in Safe Dry-Run Mode (Default)
+### 3. Run the 0DTE BTC + ETH Strategy (Safe Dry-Run Default)
 
 ```bash
-cp .env.template .env
-poetry run python -m bot run --underlying ETH --duration 30
+poetry run python -m bot 0dte --underlyings BTC ETH --duration 30
+```
+
+In `0dte` mode, the bot:
+- Validates that the Risk Universe & Manager supports both `BTC-OPTION` and `ETH-OPTION`.
+- Selects the nearest 0DTE expiry's OTM calls and puts around live BTC & ETH spot prices.
+- Sells 1 call and 1 put per underlying in the `0.10–0.20` `|delta|` band using passive `post_only` limit orders.
+- Auto-closes at **50% decay** (passive `post_only` `reduce_only` BUY), stops out at **2x entry** or `|delta| >= 0.45` (aggressive `ioc` `reduce_only` BUY), stops new entries **60m** before expiry, and auto-flattens **15m** before expiry.
+
+Pass `--live` once your `.env` credentials are configured on testnet/mainnet:
+
+```bash
+poetry run python -m bot 0dte --underlyings BTC ETH --live --btc-size 0.01 --eth-size 0.1
 ```
 
 Dry-run mode streams live WebSocket data, evaluates your strategy and `RiskGuard`, and logs `[DRY-RUN]` order intents without placing orders.

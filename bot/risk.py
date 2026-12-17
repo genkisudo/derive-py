@@ -125,9 +125,27 @@ class RiskGuard:
         )
 
 
-def position_amount_for(positions: Sequence[Position], instrument_name: str) -> Decimal:
-    """Extract the signed position size for `instrument_name` (0 if flat)."""
+def position_for(positions: Sequence[Position], instrument_name: str) -> Position | None:
+    """Return the Position object for `instrument_name`, or None if flat."""
     for pos in positions:
         if pos.instrument_name == instrument_name:
-            return Decimal(str(pos.amount))
-    return Decimal("0")
+            return pos
+    return None
+
+
+def position_amount_for(positions: Sequence[Position], instrument_name: str) -> Decimal:
+    """Extract the signed position size for `instrument_name` (0 if flat)."""
+    pos = position_for(positions, instrument_name)
+    return Decimal(str(pos.amount)) if pos is not None else Decimal("0")
+
+
+def position_avg_price_for(positions: Sequence[Position], instrument_name: str) -> Decimal | None:
+    """Extract the average entry price for `instrument_name`, or None if flat."""
+    pos = position_for(positions, instrument_name)
+    if pos is None or Decimal(str(pos.amount)) == Decimal("0"):
+        return None
+    try:
+        price = Decimal(str(pos.average_price))
+        return price if price > Decimal("0") else None
+    except Exception:
+        return None
