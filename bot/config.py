@@ -18,7 +18,7 @@ class RiskConfig:
     max_position_per_instrument: Decimal = Decimal("5")
     max_total_open_orders: int = 10
     max_notional_per_order_usd: Decimal = Decimal("2500")
-    max_fee: Decimal = Decimal("10")
+    max_fee: Decimal = Decimal("100")
     min_free_margin_usd: Decimal = Decimal("100")
 
 

@@ -54,6 +54,8 @@ class OptionsBotEngine:
         self._positions: list[Position] = []
         self._open_orders: list[Order] = []
         self._last_tick_at: dict[str, float] = {}
+        self._error_backoff_until: dict[str, float] = {}
+        self._consecutive_errors: dict[str, int] = {}
         self._saw_reconnect = False
         self._has_subaccount = False
 
@@ -234,6 +236,8 @@ class OptionsBotEngine:
 
     async def _process_instrument_tick(self, client: WebSocketClient, instrument_name: str) -> None:
         now = time.monotonic()
+        if now < self._error_backoff_until.get(instrument_name, 0.0):
+            return
         last = self._last_tick_at.get(instrument_name, 0.0)
         if now - last < self.config.tick_cooldown_sec:
             return
@@ -258,8 +262,21 @@ class OptionsBotEngine:
         for intent in intents:
             try:
                 await self._execute_intent(client, intent)
+                self._consecutive_errors.pop(instrument_name, None)
             except Exception as exc:
-                self.log.exception("Failed to execute intent %s: %s", intent, exc)
+                err_count = self._consecutive_errors.get(instrument_name, 0) + 1
+                self._consecutive_errors[instrument_name] = err_count
+                backoff = min(30.0, 2.0 ** min(err_count, 5))
+                self._error_backoff_until[instrument_name] = time.monotonic() + backoff
+                self.log.error(
+                    "Failed to execute %s on %s (backoff %.0fs, attempt %d): %s",
+                    intent.action,
+                    instrument_name,
+                    backoff,
+                    err_count,
+                    exc,
+                )
+                break
 
     def _write_jsonl_record(self, snapshot: MarketSnapshot, intents: list[OrderIntent]) -> None:
         if self.config.log_file is None:
